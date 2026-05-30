@@ -6,25 +6,23 @@ interface IERC20 {
 }
 
 /**
- * @title IntentGuardBalanceEnforcement
+ * @title IntentGuardBalanceEnforcer
  * @notice Snapshots balances, then enforces max outflow / min inflow limits
  *         later in the same transaction.
  */
-contract IntentGuardBalanceEnforcement {
+contract IntentGuardBalanceEnforcer {
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
 
-    uint8 public constant MAX_CONSTRAINTS = 10;
+    uint8 public constant MAX_CONSTRAINTS = 32;
 
     /// @dev Sentinel address for native ETH constraints (EIP-7528 convention).
     address public constant NATIVE_ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
 
-    /// @dev Distinct domains separate the transient-storage namespaces.
-    ///      Balance slots only ever hold balance values; the commitment slot
-    ///      only ever holds a keccak256 output. Each slot has one job.
-    bytes32 private constant COMMITMENT_DOMAIN = keccak256("IntentGuardBalanceEnforcement.commitment.v1");
-    bytes32 private constant BALANCE_DOMAIN = keccak256("IntentGuardBalanceEnforcement.balance.v1");
+    bytes32 private constant TARGETS_HASH = keccak256("IntentGuard.targetsHash.v1");
+    bytes32 private constant TARGETS_COUNT = keccak256("IntentGuard.targetsCount.v1");
+    bytes32 private constant BALANCES = keccak256("IntentGuard.balances.v1");
 
     // -------------------------------------------------------------------------
     // Data
@@ -46,8 +44,8 @@ contract IntentGuardBalanceEnforcement {
     // Events / Errors
     // -------------------------------------------------------------------------
 
-    event Snapshotted(address indexed user, bytes32 indexed targetSetHash, uint256 targetCount);
-    event BalanceChecked(
+    event Snapshotted(address indexed user, bytes32 indexed targetsHash, uint256 targetCount);
+    event BalanceVerified(
         address indexed user,
         address indexed account,
         address indexed token,
@@ -58,19 +56,14 @@ contract IntentGuardBalanceEnforcement {
         uint256 minInflow,
         uint256 maxOutflow
     );
-    event Enforced(address indexed user, bytes32 indexed targetSetHash, uint256 constraintCount);
+    event Enforced(address indexed user, bytes32 indexed targetsHash, uint256 constraintCount);
 
-    error InvalidAccount();
     error InvalidToken();
     error NoConstraints();
     error TooManyConstraints(uint256 provided, uint256 max);
     error SnapshotNotTaken(address user);
 
-    /// @dev `constraints` does not match the `targets` that were snapshotted —
-    ///      different count, different `(account, token)` pairs, or different
-    ///      order. The on-chain check is a single hash comparison; for granular
-    ///      diagnostics, the SDK should compare arrays client-side before
-    ///      submission.
+    /// @dev Constraints do not match the snapshotted `(account, token)` list.
     error ConstraintSetMismatch();
 
     error ConstraintViolation(
@@ -93,11 +86,13 @@ contract IntentGuardBalanceEnforcement {
         _validateTargetsInput(targets);
 
         address user = msg.sender;
-        bytes32 commitmentSlot = _commitmentSlot(user);
-        bytes32 targetSetHash = _targetSetHash(targets);
-        _setTransient(commitmentSlot, uint256(targetSetHash));
+        bytes32 targetsHashSlot = _targetsHashSlot(user);
+        bytes32 targetsHash = _targetsHash(targets);
+        _setTransient(targetsHashSlot, uint256(targetsHash));
 
         uint256 length = targets.length;
+        _setTransient(_targetsCountSlot(user), length);
+
         for (uint256 i = 0; i < length;) {
             BalanceTarget calldata t = targets[i];
             _setTransient(_balanceSlot(user, t.account, t.token), _getBalance(t.account, t.token));
@@ -106,22 +101,25 @@ contract IntentGuardBalanceEnforcement {
             }
         }
 
-        emit Snapshotted(user, targetSetHash, length);
+        emit Snapshotted(user, targetsHash, length);
     }
 
-    /// @notice Enforce constraints against the earlier snapshot.
+    /// @notice Enforce constraints against the earlier snapshot, in the same order.
     function enforce(BalanceConstraint[] calldata constraints) external {
         address user = msg.sender;
-        bytes32 commitmentSlot = _commitmentSlot(user);
+        bytes32 targetsHashSlot = _targetsHashSlot(user);
 
-        bytes32 targetSetHash = bytes32(_getTransient(commitmentSlot));
-        if (targetSetHash == bytes32(0)) revert SnapshotNotTaken(user);
+        bytes32 targetsHash = bytes32(_getTransient(targetsHashSlot));
+        if (targetsHash == bytes32(0)) revert SnapshotNotTaken(user);
+
+        uint256 length = constraints.length;
+        if (length != _getTransient(_targetsCountSlot(user))) revert ConstraintSetMismatch();
 
         _validateConstraintsInput(constraints);
 
-        if (_constraintTargetSetHash(constraints) != targetSetHash) revert ConstraintSetMismatch();
+        // Same `(account, token)` sequence as snapshot; constraints add policy.
+        if (_constraintTargetsHash(constraints) != targetsHash) revert ConstraintSetMismatch();
 
-        uint256 length = constraints.length;
         for (uint256 i = 0; i < length;) {
             BalanceConstraint calldata c = constraints[i];
 
@@ -137,15 +135,16 @@ contract IntentGuardBalanceEnforcement {
                 );
             }
 
-            emit BalanceChecked(user, c.account, c.token, beforeBal, afterBal, gain, loss, c.minInflow, c.maxOutflow);
+            emit BalanceVerified(user, c.account, c.token, beforeBal, afterBal, gain, loss, c.minInflow, c.maxOutflow);
             unchecked {
                 ++i;
             }
         }
 
-        _setTransient(commitmentSlot, 0);
+        _setTransient(targetsHashSlot, 0);
+        _setTransient(_targetsCountSlot(user), 0);
 
-        emit Enforced(user, targetSetHash, length);
+        emit Enforced(user, targetsHash, length);
     }
 
     // -------------------------------------------------------------------------
@@ -159,7 +158,6 @@ contract IntentGuardBalanceEnforcement {
         }
         uint256 length = constraints.length;
         for (uint256 i = 0; i < length;) {
-            if (constraints[i].account == address(0)) revert InvalidAccount();
             if (constraints[i].token == address(0)) revert InvalidToken();
             unchecked {
                 ++i;
@@ -174,7 +172,6 @@ contract IntentGuardBalanceEnforcement {
         }
         uint256 length = targets.length;
         for (uint256 i = 0; i < length;) {
-            if (targets[i].account == address(0)) revert InvalidAccount();
             if (targets[i].token == address(0)) revert InvalidToken();
             unchecked {
                 ++i;
@@ -193,8 +190,9 @@ contract IntentGuardBalanceEnforcement {
         return IERC20(token).balanceOf(account);
     }
 
-    function _targetSetHash(BalanceTarget[] calldata targets) internal pure returns (bytes32 hash) {
+    function _targetsHash(BalanceTarget[] calldata targets) internal pure returns (bytes32 hash) {
         uint256 length = targets.length;
+        // Seed with the length so the fingerprint is explicitly array-sized.
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
             BalanceTarget calldata target = targets[i];
@@ -205,8 +203,9 @@ contract IntentGuardBalanceEnforcement {
         }
     }
 
-    function _constraintTargetSetHash(BalanceConstraint[] calldata constraints) internal pure returns (bytes32 hash) {
+    function _constraintTargetsHash(BalanceConstraint[] calldata constraints) internal pure returns (bytes32 hash) {
         uint256 length = constraints.length;
+        // Same seed as _targetsHash; policy fields are intentionally excluded.
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
             BalanceConstraint calldata constraint = constraints[i];
@@ -229,11 +228,15 @@ contract IntentGuardBalanceEnforcement {
         assembly { value := tload(slot) }
     }
 
-    function _commitmentSlot(address user) internal pure returns (bytes32) {
-        return keccak256(abi.encode(COMMITMENT_DOMAIN, user));
+    function _targetsHashSlot(address user) internal pure returns (bytes32) {
+        return keccak256(abi.encode(TARGETS_HASH, user));
+    }
+
+    function _targetsCountSlot(address user) internal pure returns (bytes32) {
+        return keccak256(abi.encode(TARGETS_COUNT, user));
     }
 
     function _balanceSlot(address user, address account, address token) internal pure returns (bytes32) {
-        return keccak256(abi.encode(BALANCE_DOMAIN, user, account, token));
+        return keccak256(abi.encode(BALANCES, user, account, token));
     }
 }
