@@ -1,0 +1,6 @@
+# Foundry
+cache/
+out/
+
+# Local environment
+.env
