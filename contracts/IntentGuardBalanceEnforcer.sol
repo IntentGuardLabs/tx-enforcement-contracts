@@ -45,17 +45,6 @@ contract IntentGuardBalanceEnforcer {
     // -------------------------------------------------------------------------
 
     event Snapshotted(address indexed user, bytes32 indexed targetsHash, uint256 targetCount);
-    event BalanceVerified(
-        address indexed user,
-        address indexed account,
-        address indexed token,
-        uint256 beforeBalance,
-        uint256 afterBalance,
-        uint256 gain,
-        uint256 loss,
-        uint256 minInflow,
-        uint256 maxOutflow
-    );
     event Enforced(address indexed user, bytes32 indexed targetsHash, uint256 constraintCount);
 
     error InvalidToken();
@@ -135,7 +124,6 @@ contract IntentGuardBalanceEnforcer {
                 );
             }
 
-            emit BalanceVerified(user, c.account, c.token, beforeBal, afterBal, gain, loss, c.minInflow, c.maxOutflow);
             unchecked {
                 ++i;
             }
