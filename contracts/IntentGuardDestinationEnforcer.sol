@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.35;
 
+import {MerkleProof} from "openzeppelin-contracts/contracts/utils/cryptography/MerkleProof.sol";
+
 /**
- * @title IntentGuardDestinationEnforcement
+ * @title IntentGuardDestinationEnforcer
  * @notice Verifies declared destinations against a trusted-destination
  *         Merkle root.
  */
-contract IntentGuardDestinationEnforcement {
+contract IntentGuardDestinationEnforcer {
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -17,10 +19,7 @@ contract IntentGuardDestinationEnforcement {
     // Events / Errors
     // -------------------------------------------------------------------------
 
-    event DestinationsVerified(address indexed user, bytes32 indexed trustedRoot, uint256 destinationCount);
-    event DestinationVerified(
-        address indexed user, bytes32 indexed trustedRoot, uint256 indexed index, address destination
-    );
+    event Enforced(address indexed user, bytes32 indexed trustedRoot, uint256 destinationCount);
 
     error InvalidRoot();
     error InvalidDestination();
@@ -50,37 +49,23 @@ contract IntentGuardDestinationEnforcement {
             if (dst == address(0)) revert InvalidDestination();
 
             bytes32 leaf = _leaf(dst);
-            if (!_verifyProof(proofs[i], trustedRoot, leaf)) {
+            if (!MerkleProof.verifyCalldata(proofs[i], trustedRoot, leaf)) {
                 revert InvalidProof(i, dst);
             }
 
-            emit DestinationVerified(msg.sender, trustedRoot, i, dst);
             unchecked {
                 ++i;
             }
         }
 
-        emit DestinationsVerified(msg.sender, trustedRoot, length);
+        emit Enforced(msg.sender, trustedRoot, length);
     }
 
     // -------------------------------------------------------------------------
     // Internals
     // -------------------------------------------------------------------------
 
-    /// @dev Order-sorted pairwise hashing, matching StandardMerkleTree.
-    function _verifyProof(bytes32[] calldata proof, bytes32 root, bytes32 leaf) internal pure returns (bool) {
-        bytes32 computed = leaf;
-        uint256 length = proof.length;
-        for (uint256 i = 0; i < length;) {
-            bytes32 sibling = proof[i];
-            computed = _hashPair(computed, sibling);
-            unchecked {
-                ++i;
-            }
-        }
-        return computed == root;
-    }
-
+    /// @dev Matches OpenZeppelin StandardMerkleTree leaf hashing for ["address"].
     function _leaf(address destination) internal pure returns (bytes32 leaf) {
         bytes32 inner;
         assembly {
@@ -88,21 +73,6 @@ contract IntentGuardDestinationEnforcement {
             inner := keccak256(0x00, 0x20)
             mstore(0x00, inner)
             leaf := keccak256(0x00, 0x20)
-        }
-    }
-
-    function _hashPair(bytes32 a, bytes32 b) internal pure returns (bytes32 value) {
-        assembly {
-            switch gt(a, b)
-            case 0 {
-                mstore(0x00, a)
-                mstore(0x20, b)
-            }
-            default {
-                mstore(0x00, b)
-                mstore(0x20, a)
-            }
-            value := keccak256(0x00, 0x40)
         }
     }
 }
