@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.35;
 
 /**
  * @title IntentGuardStorageSlotEnforcement
@@ -11,7 +11,7 @@ contract IntentGuardStorageSlotEnforcement {
     // Constants
     // -------------------------------------------------------------------------
 
-    uint256 public constant MAX_CHECKS = 10;
+    uint8 public constant MAX_CHECKS = 10;
 
     bytes32 private constant COMMITMENT_DOMAIN = keccak256("IntentGuardStorageSlotEnforcement.commitment.v1");
     bytes32 private constant VALUE_DOMAIN = keccak256("IntentGuardStorageSlotEnforcement.value.v1");
@@ -58,29 +58,36 @@ contract IntentGuardStorageSlotEnforcement {
         _validateChecks(checks);
 
         address user = msg.sender;
-        bytes32 checkSetHash = keccak256(abi.encode(checks));
-        _setTransient(_commitmentSlot(user), uint256(checkSetHash));
+        bytes32 commitmentSlot = _commitmentSlot(user);
+        bytes32 checkSetHash = _checkSetHash(checks);
+        _setTransient(commitmentSlot, uint256(checkSetHash));
 
-        for (uint256 i = 0; i < checks.length; i++) {
+        uint256 length = checks.length;
+        for (uint256 i = 0; i < length;) {
             bytes32 value = _readValue(checks[i], i);
             _setTransient(_valueSlot(user, i), uint256(value));
+            unchecked {
+                ++i;
+            }
         }
 
-        emit Snapshotted(user, checkSetHash, checks.length);
+        emit Snapshotted(user, checkSetHash, length);
     }
 
     /// @notice Re-read each check and revert if any value changed.
     function enforce(StorageCheck[] calldata checks) external {
         address user = msg.sender;
+        bytes32 commitmentSlot = _commitmentSlot(user);
 
-        bytes32 checkSetHash = bytes32(_getTransient(_commitmentSlot(user)));
+        bytes32 checkSetHash = bytes32(_getTransient(commitmentSlot));
         if (checkSetHash == bytes32(0)) revert SnapshotNotTaken(user);
 
         _validateChecks(checks);
 
-        if (keccak256(abi.encode(checks)) != checkSetHash) revert CheckSetMismatch();
+        if (_checkSetHash(checks) != checkSetHash) revert CheckSetMismatch();
 
-        for (uint256 i = 0; i < checks.length; i++) {
+        uint256 length = checks.length;
+        for (uint256 i = 0; i < length;) {
             bytes32 beforeValue = bytes32(_getTransient(_valueSlot(user, i)));
             bytes32 afterValue = _readValue(checks[i], i);
 
@@ -89,11 +96,14 @@ contract IntentGuardStorageSlotEnforcement {
             }
 
             emit StorageValueChecked(user, i, checks[i].account, keccak256(checks[i].data), beforeValue, afterValue);
+            unchecked {
+                ++i;
+            }
         }
 
-        _setTransient(_commitmentSlot(user), 0);
+        _setTransient(commitmentSlot, 0);
 
-        emit Enforced(user, checkSetHash, checks.length);
+        emit Enforced(user, checkSetHash, length);
     }
 
     // -------------------------------------------------------------------------
@@ -114,8 +124,24 @@ contract IntentGuardStorageSlotEnforcement {
         if (checks.length > MAX_CHECKS) {
             revert TooManyChecks(checks.length, MAX_CHECKS);
         }
-        for (uint256 i = 0; i < checks.length; i++) {
+        uint256 length = checks.length;
+        for (uint256 i = 0; i < length;) {
             if (checks[i].account == address(0)) revert InvalidAccount();
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    function _checkSetHash(StorageCheck[] calldata checks) internal pure returns (bytes32 hash) {
+        uint256 length = checks.length;
+        hash = keccak256(abi.encode(length));
+        for (uint256 i = 0; i < length;) {
+            StorageCheck calldata check = checks[i];
+            hash = keccak256(abi.encode(hash, check.account, keccak256(check.data)));
+            unchecked {
+                ++i;
+            }
         }
     }
 

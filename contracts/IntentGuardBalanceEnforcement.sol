@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.35;
 
 interface IERC20 {
     function balanceOf(address account) external view returns (uint256);
@@ -15,7 +15,7 @@ contract IntentGuardBalanceEnforcement {
     // Constants
     // -------------------------------------------------------------------------
 
-    uint256 public constant MAX_CONSTRAINTS = 10;
+    uint8 public constant MAX_CONSTRAINTS = 10;
 
     /// @dev Sentinel address for native ETH constraints (EIP-7528 convention).
     address public constant NATIVE_ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
@@ -93,33 +93,36 @@ contract IntentGuardBalanceEnforcement {
         _validateTargetsInput(targets);
 
         address user = msg.sender;
-        bytes32 targetSetHash = keccak256(abi.encode(targets));
-        _setTransient(_commitmentSlot(user), uint256(targetSetHash));
+        bytes32 commitmentSlot = _commitmentSlot(user);
+        bytes32 targetSetHash = _targetSetHash(targets);
+        _setTransient(commitmentSlot, uint256(targetSetHash));
 
-        for (uint256 i = 0; i < targets.length; i++) {
+        uint256 length = targets.length;
+        for (uint256 i = 0; i < length;) {
             BalanceTarget calldata t = targets[i];
             _setTransient(_balanceSlot(user, t.account, t.token), _getBalance(t.account, t.token));
+            unchecked {
+                ++i;
+            }
         }
 
-        emit Snapshotted(user, targetSetHash, targets.length);
+        emit Snapshotted(user, targetSetHash, length);
     }
 
     /// @notice Enforce constraints against the earlier snapshot.
     function enforce(BalanceConstraint[] calldata constraints) external {
         address user = msg.sender;
+        bytes32 commitmentSlot = _commitmentSlot(user);
 
-        bytes32 targetSetHash = bytes32(_getTransient(_commitmentSlot(user)));
+        bytes32 targetSetHash = bytes32(_getTransient(commitmentSlot));
         if (targetSetHash == bytes32(0)) revert SnapshotNotTaken(user);
 
         _validateConstraintsInput(constraints);
 
-        BalanceTarget[] memory derived = new BalanceTarget[](constraints.length);
-        for (uint256 i = 0; i < constraints.length; i++) {
-            derived[i] = BalanceTarget({account: constraints[i].account, token: constraints[i].token});
-        }
-        if (keccak256(abi.encode(derived)) != targetSetHash) revert ConstraintSetMismatch();
+        if (_constraintTargetSetHash(constraints) != targetSetHash) revert ConstraintSetMismatch();
 
-        for (uint256 i = 0; i < constraints.length; i++) {
+        uint256 length = constraints.length;
+        for (uint256 i = 0; i < length;) {
             BalanceConstraint calldata c = constraints[i];
 
             uint256 beforeBal = _getTransient(_balanceSlot(user, c.account, c.token));
@@ -135,11 +138,14 @@ contract IntentGuardBalanceEnforcement {
             }
 
             emit BalanceChecked(user, c.account, c.token, beforeBal, afterBal, gain, loss, c.minInflow, c.maxOutflow);
+            unchecked {
+                ++i;
+            }
         }
 
-        _setTransient(_commitmentSlot(user), 0);
+        _setTransient(commitmentSlot, 0);
 
-        emit Enforced(user, targetSetHash, constraints.length);
+        emit Enforced(user, targetSetHash, length);
     }
 
     // -------------------------------------------------------------------------
@@ -151,9 +157,13 @@ contract IntentGuardBalanceEnforcement {
         if (constraints.length > MAX_CONSTRAINTS) {
             revert TooManyConstraints(constraints.length, MAX_CONSTRAINTS);
         }
-        for (uint256 i = 0; i < constraints.length; i++) {
+        uint256 length = constraints.length;
+        for (uint256 i = 0; i < length;) {
             if (constraints[i].account == address(0)) revert InvalidAccount();
             if (constraints[i].token == address(0)) revert InvalidToken();
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -162,9 +172,13 @@ contract IntentGuardBalanceEnforcement {
         if (targets.length > MAX_CONSTRAINTS) {
             revert TooManyConstraints(targets.length, MAX_CONSTRAINTS);
         }
-        for (uint256 i = 0; i < targets.length; i++) {
+        uint256 length = targets.length;
+        for (uint256 i = 0; i < length;) {
             if (targets[i].account == address(0)) revert InvalidAccount();
             if (targets[i].token == address(0)) revert InvalidToken();
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -177,6 +191,30 @@ contract IntentGuardBalanceEnforcement {
             return account.balance;
         }
         return IERC20(token).balanceOf(account);
+    }
+
+    function _targetSetHash(BalanceTarget[] calldata targets) internal pure returns (bytes32 hash) {
+        uint256 length = targets.length;
+        hash = keccak256(abi.encode(length));
+        for (uint256 i = 0; i < length;) {
+            BalanceTarget calldata target = targets[i];
+            hash = keccak256(abi.encode(hash, target.account, target.token));
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    function _constraintTargetSetHash(BalanceConstraint[] calldata constraints) internal pure returns (bytes32 hash) {
+        uint256 length = constraints.length;
+        hash = keccak256(abi.encode(length));
+        for (uint256 i = 0; i < length;) {
+            BalanceConstraint calldata constraint = constraints[i];
+            hash = keccak256(abi.encode(hash, constraint.account, constraint.token));
+            unchecked {
+                ++i;
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
