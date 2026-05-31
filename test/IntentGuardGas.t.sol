@@ -3,7 +3,7 @@ pragma solidity 0.8.35;
 
 import {IntentGuardBalanceEnforcer} from "../contracts/IntentGuardBalanceEnforcer.sol";
 import {IntentGuardDestinationEnforcer} from "../contracts/IntentGuardDestinationEnforcer.sol";
-import {IntentGuardStorageSlotEnforcer} from "../contracts/IntentGuardStorageSlotEnforcer.sol";
+import {IntentGuardStateEnforcer} from "../contracts/IntentGuardStateEnforcer.sol";
 
 contract GasMockERC20 {
     mapping(address => uint256) public balanceOf;
@@ -13,7 +13,7 @@ contract GasMockERC20 {
     }
 }
 
-contract GasMockStorageReader {
+contract GasMockStateReader {
     bytes32 public value = bytes32(uint256(1));
 }
 
@@ -22,16 +22,16 @@ contract IntentGuardGasReport {
 
     IntentGuardBalanceEnforcer internal balanceEnforcer;
     IntentGuardDestinationEnforcer internal destinationEnforcer;
-    IntentGuardStorageSlotEnforcer internal storageEnforcer;
+    IntentGuardStateEnforcer internal stateEnforcer;
     GasMockERC20 internal token;
-    GasMockStorageReader internal reader;
+    GasMockStateReader internal reader;
 
     function setUp() public {
         balanceEnforcer = new IntentGuardBalanceEnforcer();
         destinationEnforcer = new IntentGuardDestinationEnforcer();
-        storageEnforcer = new IntentGuardStorageSlotEnforcer();
+        stateEnforcer = new IntentGuardStateEnforcer();
         token = new GasMockERC20();
-        reader = new GasMockStorageReader();
+        reader = new GasMockStateReader();
     }
 
     function testReport_BalanceRoundTripThirtyTwoConstraints() public {
@@ -65,22 +65,26 @@ contract IntentGuardGasReport {
         _logCost("destination 32 proofs", gasUsed);
     }
 
-    function testReport_StorageRoundTripThirtyTwoSlots() public {
-        uint256 length = storageEnforcer.MAX_STORAGE_SLOTS();
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots =
-            new IntentGuardStorageSlotEnforcer.StorageSlot[](length);
+    function testReport_StateRoundTripThirtyTwoValues() public {
+        uint256 length = stateEnforcer.MAX_STATE_VALUES();
+        IntentGuardStateEnforcer.StateTarget[] memory stateTargets = new IntentGuardStateEnforcer.StateTarget[](length);
+        IntentGuardStateEnforcer.StateConstraint[] memory constraints =
+            new IntentGuardStateEnforcer.StateConstraint[](length);
         for (uint256 i = 0; i < length; i++) {
-            storageSlots[i] = IntentGuardStorageSlotEnforcer.StorageSlot({
+            stateTargets[i] = IntentGuardStateEnforcer.StateTarget({
                 account: address(reader), readCallData: abi.encodeCall(reader.value, ())
+            });
+            constraints[i] = IntentGuardStateEnforcer.StateConstraint({
+                account: address(reader), readCallData: abi.encodeCall(reader.value, ()), expectedValue: reader.value()
             });
         }
 
         uint256 startGas = gasleft();
-        storageEnforcer.snapshot(storageSlots);
-        storageEnforcer.enforce(storageSlots);
+        stateEnforcer.snapshot(stateTargets);
+        stateEnforcer.enforce(constraints);
         uint256 gasUsed = startGas - gasleft();
 
-        _logCost("storage 32 slots", gasUsed);
+        _logCost("state 32 values", gasUsed);
     }
 
     function _measureBalanceRoundTrip(
