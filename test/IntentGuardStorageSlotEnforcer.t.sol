@@ -33,40 +33,50 @@ contract IntentGuardStorageSlotEnforcerTest {
     function testFuzz_EnforcesWhenValueIsUnchanged(bytes32 value) public {
         reader.setValue(value);
 
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots =
-            new IntentGuardStorageSlotEnforcer.StorageSlot[](1);
-        storageSlots[0] = IntentGuardStorageSlotEnforcer.StorageSlot({
-            account: address(reader), readCallData: abi.encodeCall(reader.value, ())
-        });
+        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots = _singleSlot(reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints = _singleConstraint(reader, value);
 
         enforcer.snapshot(storageSlots);
-        enforcer.enforce(storageSlots);
+        enforcer.enforce(constraints);
     }
 
-    function testFuzz_RevertsWhenValueChanges(bytes32 beforeValue, bytes32 afterSeed) public {
+    function testFuzz_EnforcesWhenValueChangesToExpectedValue(bytes32 beforeValue, bytes32 afterSeed) public {
         bytes32 afterValue = afterSeed == beforeValue ? bytes32(uint256(afterSeed) + 1) : afterSeed;
         reader.setValue(beforeValue);
 
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots =
-            new IntentGuardStorageSlotEnforcer.StorageSlot[](1);
-        storageSlots[0] = IntentGuardStorageSlotEnforcer.StorageSlot({
-            account: address(reader), readCallData: abi.encodeCall(reader.value, ())
-        });
+        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots = _singleSlot(reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            _singleConstraint(reader, afterValue);
 
         enforcer.snapshot(storageSlots);
         reader.setValue(afterValue);
 
-        try enforcer.enforce(storageSlots) {
-            revert("expected value change");
+        enforcer.enforce(constraints);
+    }
+
+    function testFuzz_RevertsWhenFinalValueDoesNotMatchExpected(bytes32 beforeValue, bytes32 afterSeed) public {
+        bytes32 afterValue = afterSeed == beforeValue ? bytes32(uint256(afterSeed) + 1) : afterSeed;
+        reader.setValue(beforeValue);
+
+        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots = _singleSlot(reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            _singleConstraint(reader, beforeValue);
+
+        enforcer.snapshot(storageSlots);
+        reader.setValue(afterValue);
+
+        try enforcer.enforce(constraints) {
+            revert("expected value mismatch");
         } catch (bytes memory err) {
-            require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageValueChanged.selector, "wrong error");
+            require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageValueMismatch.selector, "wrong error");
         }
     }
 
     function test_RevertsWhenEnforceWithoutSnapshot() public {
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots = _singleSlot(reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            _singleConstraint(reader, bytes32(0));
 
-        try enforcer.enforce(storageSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected missing snapshot");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.SnapshotNotTaken.selector, "wrong error");
@@ -76,11 +86,12 @@ contract IntentGuardStorageSlotEnforcerTest {
     function test_RevertsWhenSecondEnforceReusesSnapshot(bytes32 value) public {
         reader.setValue(value);
         IntentGuardStorageSlotEnforcer.StorageSlot[] memory storageSlots = _singleSlot(reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints = _singleConstraint(reader, value);
 
         enforcer.snapshot(storageSlots);
-        enforcer.enforce(storageSlots);
+        enforcer.enforce(constraints);
 
-        try enforcer.enforce(storageSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected missing snapshot");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.SnapshotNotTaken.selector, "wrong error");
@@ -155,11 +166,12 @@ contract IntentGuardStorageSlotEnforcerTest {
         reader.setValue(value);
         otherReader.setValue(value);
         IntentGuardStorageSlotEnforcer.StorageSlot[] memory snapshotSlots = _singleSlot(reader);
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory enforceSlots = _singleSlot(otherReader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            _singleConstraint(otherReader, value);
 
         enforcer.snapshot(snapshotSlots);
 
-        try enforcer.enforce(enforceSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected storage slot set mismatch");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageSlotSetMismatch.selector, "wrong error");
@@ -170,15 +182,15 @@ contract IntentGuardStorageSlotEnforcerTest {
         reader.setValue(value);
         IntentGuardStorageSlotEnforcer.StorageSlot[] memory snapshotSlots = _singleSlot(reader);
 
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory enforceSlots =
-            new IntentGuardStorageSlotEnforcer.StorageSlot[](1);
-        enforceSlots[0] = IntentGuardStorageSlotEnforcer.StorageSlot({
-            account: address(reader), readCallData: abi.encodeCall(reader.twoValues, ())
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            new IntentGuardStorageSlotEnforcer.StorageSlotConstraint[](1);
+        constraints[0] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(reader), readCallData: abi.encodeCall(reader.twoValues, ()), expectedValue: value
         });
 
         enforcer.snapshot(snapshotSlots);
 
-        try enforcer.enforce(enforceSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected storage slot set mismatch");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageSlotSetMismatch.selector, "wrong error");
@@ -190,11 +202,12 @@ contract IntentGuardStorageSlotEnforcerTest {
         otherReader.setValue(secondValue);
 
         IntentGuardStorageSlotEnforcer.StorageSlot[] memory snapshotSlots = _twoSlots(reader, otherReader);
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory enforceSlots = _twoSlots(otherReader, reader);
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            _twoConstraints(otherReader, secondValue, reader, firstValue);
 
         enforcer.snapshot(snapshotSlots);
 
-        try enforcer.enforce(enforceSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected storage slot set mismatch");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageSlotSetMismatch.selector, "wrong error");
@@ -212,12 +225,16 @@ contract IntentGuardStorageSlotEnforcerTest {
 
         enforcer.snapshot(snapshotSlots);
 
-        IntentGuardStorageSlotEnforcer.StorageSlot[] memory enforceSlots =
-            new IntentGuardStorageSlotEnforcer.StorageSlot[](2);
-        enforceSlots[0] = snapshotSlots[0];
-        enforceSlots[1] = IntentGuardStorageSlotEnforcer.StorageSlot({account: address(0), readCallData: bytes("")});
+        IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints =
+            new IntentGuardStorageSlotEnforcer.StorageSlotConstraint[](2);
+        constraints[0] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(reader), readCallData: abi.encodeCall(reader.value, ()), expectedValue: value
+        });
+        constraints[1] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(0), readCallData: bytes(""), expectedValue: bytes32(0)
+        });
 
-        try enforcer.enforce(enforceSlots) {
+        try enforcer.enforce(constraints) {
             revert("expected storage slot set mismatch");
         } catch (bytes memory err) {
             require(_selector(err) == IntentGuardStorageSlotEnforcer.StorageSlotSetMismatch.selector, "wrong error");
@@ -246,6 +263,38 @@ contract IntentGuardStorageSlotEnforcerTest {
         });
         storageSlots[1] = IntentGuardStorageSlotEnforcer.StorageSlot({
             account: address(secondReader), readCallData: abi.encodeCall(secondReader.value, ())
+        });
+    }
+
+    function _singleConstraint(MockStorageReader storageReader, bytes32 expectedValue)
+        internal
+        view
+        returns (IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints)
+    {
+        constraints = new IntentGuardStorageSlotEnforcer.StorageSlotConstraint[](1);
+        constraints[0] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(storageReader),
+            readCallData: abi.encodeCall(storageReader.value, ()),
+            expectedValue: expectedValue
+        });
+    }
+
+    function _twoConstraints(
+        MockStorageReader firstReader,
+        bytes32 firstExpectedValue,
+        MockStorageReader secondReader,
+        bytes32 secondExpectedValue
+    ) internal view returns (IntentGuardStorageSlotEnforcer.StorageSlotConstraint[] memory constraints) {
+        constraints = new IntentGuardStorageSlotEnforcer.StorageSlotConstraint[](2);
+        constraints[0] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(firstReader),
+            readCallData: abi.encodeCall(firstReader.value, ()),
+            expectedValue: firstExpectedValue
+        });
+        constraints[1] = IntentGuardStorageSlotEnforcer.StorageSlotConstraint({
+            account: address(secondReader),
+            readCallData: abi.encodeCall(secondReader.value, ()),
+            expectedValue: secondExpectedValue
         });
     }
 

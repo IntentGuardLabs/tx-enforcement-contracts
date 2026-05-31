@@ -4,7 +4,7 @@ pragma solidity 0.8.35;
 /**
  * @title IntentGuardStorageSlotEnforcer
  * @notice Snapshots bytes32 values returned by staticcalls, then verifies
- *         they are unchanged later in the same transaction.
+ *         their final value later in the same transaction.
  */
 contract IntentGuardStorageSlotEnforcer {
     // -------------------------------------------------------------------------
@@ -26,6 +26,12 @@ contract IntentGuardStorageSlotEnforcer {
         bytes readCallData;
     }
 
+    struct StorageSlotConstraint {
+        address account;
+        bytes readCallData;
+        bytes32 expectedValue;
+    }
+
     // -------------------------------------------------------------------------
     // Events / Errors
     // -------------------------------------------------------------------------
@@ -40,13 +46,15 @@ contract IntentGuardStorageSlotEnforcer {
     error StorageSlotSetMismatch();
     error StorageSlotReadFailed(uint256 index, address account);
     error InvalidStorageSlotReturnData(uint256 index, address account, uint256 length);
-    error StorageValueChanged(uint256 index, address account, bytes32 beforeValue, bytes32 afterValue);
+    error StorageValueMismatch(
+        uint256 index, address account, bytes32 beforeValue, bytes32 afterValue, bytes32 expectedValue
+    );
 
     // -------------------------------------------------------------------------
     // External entry points
     // -------------------------------------------------------------------------
 
-    /// @notice Record each bytes32 value. Pair with `enforce(storageSlots)`.
+    /// @notice Record each bytes32 value. Pair with `enforce(constraints)`.
     function snapshot(StorageSlot[] calldata storageSlots) external {
         _validateStorageSlots(storageSlots);
 
@@ -69,27 +77,29 @@ contract IntentGuardStorageSlotEnforcer {
         emit Snapshotted(user, storageSlotsHash, length);
     }
 
-    /// @notice Re-read each storage slot and revert if any value changed.
-    function enforce(StorageSlot[] calldata storageSlots) external {
+    /// @notice Re-read each storage slot and revert if any value is not expected.
+    function enforce(StorageSlotConstraint[] calldata constraints) external {
         address user = msg.sender;
         bytes32 storageSlotsHashSlot = _storageSlotsHashSlot(user);
 
         bytes32 storageSlotsHash = bytes32(_getTransient(storageSlotsHashSlot));
         if (storageSlotsHash == bytes32(0)) revert SnapshotNotTaken(user);
 
-        uint256 length = storageSlots.length;
+        uint256 length = constraints.length;
         if (length != _getTransient(_storageSlotsCountSlot(user))) revert StorageSlotSetMismatch();
 
-        _validateStorageSlots(storageSlots);
+        _validateStorageSlotConstraints(constraints);
 
-        if (_storageSlotsHash(storageSlots) != storageSlotsHash) revert StorageSlotSetMismatch();
+        if (_constraintStorageSlotsHash(constraints) != storageSlotsHash) revert StorageSlotSetMismatch();
 
         for (uint256 i = 0; i < length;) {
             bytes32 beforeValue = bytes32(_getTransient(_storageValueSlot(user, i)));
-            bytes32 afterValue = _readValue(storageSlots[i], i);
+            bytes32 afterValue = _readValue(constraints[i].account, constraints[i].readCallData, i);
 
-            if (afterValue != beforeValue) {
-                revert StorageValueChanged(i, storageSlots[i].account, beforeValue, afterValue);
+            if (afterValue != constraints[i].expectedValue) {
+                revert StorageValueMismatch(
+                    i, constraints[i].account, beforeValue, afterValue, constraints[i].expectedValue
+                );
             }
 
             unchecked {
@@ -108,10 +118,14 @@ contract IntentGuardStorageSlotEnforcer {
     // -------------------------------------------------------------------------
 
     function _readValue(StorageSlot calldata storageSlot, uint256 index) internal view returns (bytes32) {
-        (bool ok, bytes memory ret) = storageSlot.account.staticcall(storageSlot.readCallData);
-        if (!ok) revert StorageSlotReadFailed(index, storageSlot.account);
+        return _readValue(storageSlot.account, storageSlot.readCallData, index);
+    }
+
+    function _readValue(address account, bytes calldata readCallData, uint256 index) internal view returns (bytes32) {
+        (bool ok, bytes memory ret) = account.staticcall(readCallData);
+        if (!ok) revert StorageSlotReadFailed(index, account);
         if (ret.length != 32) {
-            revert InvalidStorageSlotReturnData(index, storageSlot.account, ret.length);
+            revert InvalidStorageSlotReturnData(index, account, ret.length);
         }
         return abi.decode(ret, (bytes32));
     }
@@ -130,12 +144,42 @@ contract IntentGuardStorageSlotEnforcer {
         }
     }
 
+    function _validateStorageSlotConstraints(StorageSlotConstraint[] calldata constraints) internal pure {
+        if (constraints.length == 0) revert NoStorageSlots();
+        if (constraints.length > MAX_STORAGE_SLOTS) {
+            revert TooManyStorageSlots(constraints.length, MAX_STORAGE_SLOTS);
+        }
+        uint256 length = constraints.length;
+        for (uint256 i = 0; i < length;) {
+            if (constraints[i].account == address(0)) revert InvalidAccount();
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
     function _storageSlotsHash(StorageSlot[] calldata storageSlots) internal pure returns (bytes32 hash) {
         uint256 length = storageSlots.length;
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
             StorageSlot calldata storageSlot = storageSlots[i];
             hash = keccak256(abi.encode(hash, storageSlot.account, keccak256(storageSlot.readCallData)));
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    function _constraintStorageSlotsHash(StorageSlotConstraint[] calldata constraints)
+        internal
+        pure
+        returns (bytes32 hash)
+    {
+        uint256 length = constraints.length;
+        hash = keccak256(abi.encode(length));
+        for (uint256 i = 0; i < length;) {
+            StorageSlotConstraint calldata constraint = constraints[i];
+            hash = keccak256(abi.encode(hash, constraint.account, keccak256(constraint.readCallData)));
             unchecked {
                 ++i;
             }
