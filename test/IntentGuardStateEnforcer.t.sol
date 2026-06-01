@@ -19,15 +19,25 @@ contract MockStateReader {
     }
 }
 
+contract MockImplementationReader {
+    address public implementation;
+
+    function setImplementation(address nextImplementation) external {
+        implementation = nextImplementation;
+    }
+}
+
 contract IntentGuardStateEnforcerTest {
     IntentGuardStateEnforcer internal enforcer;
     MockStateReader internal reader;
     MockStateReader internal otherReader;
+    MockImplementationReader internal implementationReader;
 
     function setUp() public {
         enforcer = new IntentGuardStateEnforcer();
         reader = new MockStateReader();
         otherReader = new MockStateReader();
+        implementationReader = new MockImplementationReader();
     }
 
     function testFuzz_EnforcesWhenValueIsUnchanged(bytes32 value) public {
@@ -49,6 +59,31 @@ contract IntentGuardStateEnforcerTest {
 
         enforcer.snapshot(stateTargets);
         reader.setValue(afterValue);
+
+        enforcer.enforce(constraints);
+    }
+
+    function testFuzz_EnforcesImplementationAddressRead(address beforeImplementation, address afterImplementation)
+        public
+    {
+        implementationReader.setImplementation(beforeImplementation);
+
+        IntentGuardStateEnforcer.StateTarget[] memory stateTargets = new IntentGuardStateEnforcer.StateTarget[](1);
+        stateTargets[0] = IntentGuardStateEnforcer.StateTarget({
+            account: address(implementationReader),
+            readCallData: abi.encodeCall(implementationReader.implementation, ())
+        });
+
+        IntentGuardStateEnforcer.StateConstraint[] memory constraints =
+            new IntentGuardStateEnforcer.StateConstraint[](1);
+        constraints[0] = IntentGuardStateEnforcer.StateConstraint({
+            account: address(implementationReader),
+            readCallData: abi.encodeCall(implementationReader.implementation, ()),
+            expectedValue: _addressToBytes32(afterImplementation)
+        });
+
+        enforcer.snapshot(stateTargets);
+        implementationReader.setImplementation(afterImplementation);
 
         enforcer.enforce(constraints);
     }
@@ -291,5 +326,9 @@ contract IntentGuardStateEnforcerTest {
         assembly {
             selector := mload(add(err, 0x20))
         }
+    }
+
+    function _addressToBytes32(address account) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(account)));
     }
 }
