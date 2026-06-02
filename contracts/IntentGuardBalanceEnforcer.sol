@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.35;
 
+import {IIntentGuardEnforcer} from "./interfaces/IIntentGuardEnforcer.sol";
+
 interface IERC20 {
     function balanceOf(address account) external view returns (uint256);
 }
@@ -10,7 +12,7 @@ interface IERC20 {
  * @notice Snapshots balances, then enforces max outflow / min inflow limits
  *         later in the same transaction.
  */
-contract IntentGuardBalanceEnforcer {
+contract IntentGuardBalanceEnforcer is IIntentGuardEnforcer {
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -72,6 +74,29 @@ contract IntentGuardBalanceEnforcer {
 
     /// @notice Snapshot current balances. Use {NATIVE_ETH} for ETH.
     function snapshot(BalanceTarget[] calldata targets) external {
+        _snapshot(targets);
+    }
+
+    /// @notice Decode `BalanceTarget[]` and snapshot current balances.
+    function beforeHook(bytes calldata data) external override {
+        _snapshot(abi.decode(data, (BalanceTarget[])));
+    }
+
+    /// @notice Enforce constraints against the earlier snapshot, in the same order.
+    function enforce(BalanceConstraint[] calldata constraints) external {
+        _enforce(constraints);
+    }
+
+    /// @notice Decode `BalanceConstraint[]` and enforce against the earlier snapshot.
+    function afterHook(bytes calldata data) external override {
+        _enforce(abi.decode(data, (BalanceConstraint[])));
+    }
+
+    // -------------------------------------------------------------------------
+    // Internals
+    // -------------------------------------------------------------------------
+
+    function _snapshot(BalanceTarget[] memory targets) internal {
         _validateTargetsInput(targets);
 
         address user = msg.sender;
@@ -83,7 +108,7 @@ contract IntentGuardBalanceEnforcer {
         _setTransient(_targetsCountSlot(user), length);
 
         for (uint256 i = 0; i < length;) {
-            BalanceTarget calldata t = targets[i];
+            BalanceTarget memory t = targets[i];
             _setTransient(_balanceSlot(user, t.account, t.token), _getBalance(t.account, t.token));
             unchecked {
                 ++i;
@@ -93,8 +118,7 @@ contract IntentGuardBalanceEnforcer {
         emit Snapshotted(user, targetsHash, length);
     }
 
-    /// @notice Enforce constraints against the earlier snapshot, in the same order.
-    function enforce(BalanceConstraint[] calldata constraints) external {
+    function _enforce(BalanceConstraint[] memory constraints) internal {
         address user = msg.sender;
         bytes32 targetsHashSlot = _targetsHashSlot(user);
 
@@ -110,7 +134,7 @@ contract IntentGuardBalanceEnforcer {
         if (_constraintTargetsHash(constraints) != targetsHash) revert ConstraintSetMismatch();
 
         for (uint256 i = 0; i < length;) {
-            BalanceConstraint calldata c = constraints[i];
+            BalanceConstraint memory c = constraints[i];
 
             uint256 beforeBal = _getTransient(_balanceSlot(user, c.account, c.token));
             uint256 afterBal = _getBalance(c.account, c.token);
@@ -139,7 +163,7 @@ contract IntentGuardBalanceEnforcer {
     // Validation
     // -------------------------------------------------------------------------
 
-    function _validateConstraintsInput(BalanceConstraint[] calldata constraints) internal pure {
+    function _validateConstraintsInput(BalanceConstraint[] memory constraints) internal pure {
         if (constraints.length == 0) revert NoConstraints();
         if (constraints.length > MAX_CONSTRAINTS) {
             revert TooManyConstraints(constraints.length, MAX_CONSTRAINTS);
@@ -153,7 +177,7 @@ contract IntentGuardBalanceEnforcer {
         }
     }
 
-    function _validateTargetsInput(BalanceTarget[] calldata targets) internal pure {
+    function _validateTargetsInput(BalanceTarget[] memory targets) internal pure {
         if (targets.length == 0) revert NoConstraints();
         if (targets.length > MAX_CONSTRAINTS) {
             revert TooManyConstraints(targets.length, MAX_CONSTRAINTS);
@@ -178,12 +202,12 @@ contract IntentGuardBalanceEnforcer {
         return IERC20(token).balanceOf(account);
     }
 
-    function _targetsHash(BalanceTarget[] calldata targets) internal pure returns (bytes32 hash) {
+    function _targetsHash(BalanceTarget[] memory targets) internal pure returns (bytes32 hash) {
         uint256 length = targets.length;
         // Seed with the length so the fingerprint is explicitly array-sized.
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
-            BalanceTarget calldata target = targets[i];
+            BalanceTarget memory target = targets[i];
             hash = keccak256(abi.encode(hash, target.account, target.token));
             unchecked {
                 ++i;
@@ -191,12 +215,12 @@ contract IntentGuardBalanceEnforcer {
         }
     }
 
-    function _constraintTargetsHash(BalanceConstraint[] calldata constraints) internal pure returns (bytes32 hash) {
+    function _constraintTargetsHash(BalanceConstraint[] memory constraints) internal pure returns (bytes32 hash) {
         uint256 length = constraints.length;
         // Same seed as _targetsHash; policy fields are intentionally excluded.
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
-            BalanceConstraint calldata constraint = constraints[i];
+            BalanceConstraint memory constraint = constraints[i];
             hash = keccak256(abi.encode(hash, constraint.account, constraint.token));
             unchecked {
                 ++i;

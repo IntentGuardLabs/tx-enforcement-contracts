@@ -36,6 +36,17 @@ Contract-level behavior is documented directly in the Solidity code and tests.
 See [docs/outcome-enforcers.md](docs/outcome-enforcers.md) for a concise
 technical overview of the enforcers.
 
+## Hook Interface
+
+Some enforcers must run before the protected transaction, some after it, and
+some on both sides. To simplify integrations, all enforcers expose the same
+`beforeHook(bytes)` and `afterHook(bytes)` entry points.
+
+An integration can call both hooks for every configured enforcer and let each
+contract decide whether to snapshot, enforce, or no-op. The typed functions
+remain available for direct integrations, while hook payloads can be built by
+encoding the same typed structs off-chain.
+
 ## Cost Model
 
 These verifications run inside the protected transaction, so they increase the

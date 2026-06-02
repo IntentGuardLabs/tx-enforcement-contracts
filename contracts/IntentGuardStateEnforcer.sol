@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.35;
 
+import {IIntentGuardEnforcer} from "./interfaces/IIntentGuardEnforcer.sol";
+
 /**
  * @title IntentGuardStateEnforcer
  * @notice Snapshots bytes32 values returned by staticcalls, then verifies
  *         their final value later in the same transaction.
  */
-contract IntentGuardStateEnforcer {
+contract IntentGuardStateEnforcer is IIntentGuardEnforcer {
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -56,6 +58,29 @@ contract IntentGuardStateEnforcer {
 
     /// @notice Record each bytes32 value. Pair with `enforce(constraints)`.
     function snapshot(StateTarget[] calldata targets) external {
+        _snapshot(targets);
+    }
+
+    /// @notice Decode `StateTarget[]` and record each bytes32 value.
+    function beforeHook(bytes calldata data) external override {
+        _snapshot(abi.decode(data, (StateTarget[])));
+    }
+
+    /// @notice Re-read each state value and revert if any value is not expected.
+    function enforce(StateConstraint[] calldata constraints) external {
+        _enforce(constraints);
+    }
+
+    /// @notice Decode `StateConstraint[]` and enforce final state values.
+    function afterHook(bytes calldata data) external override {
+        _enforce(abi.decode(data, (StateConstraint[])));
+    }
+
+    // -------------------------------------------------------------------------
+    // Internals
+    // -------------------------------------------------------------------------
+
+    function _snapshot(StateTarget[] memory targets) internal {
         _validateStateTargets(targets);
 
         address user = msg.sender;
@@ -77,8 +102,7 @@ contract IntentGuardStateEnforcer {
         emit Snapshotted(user, stateTargetsHash, length);
     }
 
-    /// @notice Re-read each state value and revert if any value is not expected.
-    function enforce(StateConstraint[] calldata constraints) external {
+    function _enforce(StateConstraint[] memory constraints) internal {
         address user = msg.sender;
         bytes32 stateTargetsHashSlot = _stateTargetsHashSlot(user);
 
@@ -113,15 +137,11 @@ contract IntentGuardStateEnforcer {
         emit Enforced(user, stateTargetsHash, length);
     }
 
-    // -------------------------------------------------------------------------
-    // Internals
-    // -------------------------------------------------------------------------
-
-    function _readValue(StateTarget calldata target, uint256 index) internal view returns (bytes32) {
+    function _readValue(StateTarget memory target, uint256 index) internal view returns (bytes32) {
         return _readValue(target.account, target.readCallData, index);
     }
 
-    function _readValue(address account, bytes calldata readCallData, uint256 index) internal view returns (bytes32) {
+    function _readValue(address account, bytes memory readCallData, uint256 index) internal view returns (bytes32) {
         (bool ok, bytes memory ret) = account.staticcall(readCallData);
         if (!ok) revert StateReadFailed(index, account);
         if (ret.length != 32) {
@@ -130,7 +150,7 @@ contract IntentGuardStateEnforcer {
         return abi.decode(ret, (bytes32));
     }
 
-    function _validateStateTargets(StateTarget[] calldata targets) internal pure {
+    function _validateStateTargets(StateTarget[] memory targets) internal pure {
         if (targets.length == 0) revert NoStateTargets();
         if (targets.length > MAX_STATE_VALUES) {
             revert TooManyStateTargets(targets.length, MAX_STATE_VALUES);
@@ -144,7 +164,7 @@ contract IntentGuardStateEnforcer {
         }
     }
 
-    function _validateStateConstraints(StateConstraint[] calldata constraints) internal pure {
+    function _validateStateConstraints(StateConstraint[] memory constraints) internal pure {
         if (constraints.length == 0) revert NoStateTargets();
         if (constraints.length > MAX_STATE_VALUES) {
             revert TooManyStateTargets(constraints.length, MAX_STATE_VALUES);
@@ -158,11 +178,11 @@ contract IntentGuardStateEnforcer {
         }
     }
 
-    function _stateTargetsHash(StateTarget[] calldata targets) internal pure returns (bytes32 hash) {
+    function _stateTargetsHash(StateTarget[] memory targets) internal pure returns (bytes32 hash) {
         uint256 length = targets.length;
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
-            StateTarget calldata target = targets[i];
+            StateTarget memory target = targets[i];
             hash = keccak256(abi.encode(hash, target.account, keccak256(target.readCallData)));
             unchecked {
                 ++i;
@@ -170,11 +190,11 @@ contract IntentGuardStateEnforcer {
         }
     }
 
-    function _constraintStateTargetsHash(StateConstraint[] calldata constraints) internal pure returns (bytes32 hash) {
+    function _constraintStateTargetsHash(StateConstraint[] memory constraints) internal pure returns (bytes32 hash) {
         uint256 length = constraints.length;
         hash = keccak256(abi.encode(length));
         for (uint256 i = 0; i < length;) {
-            StateConstraint calldata constraint = constraints[i];
+            StateConstraint memory constraint = constraints[i];
             hash = keccak256(abi.encode(hash, constraint.account, keccak256(constraint.readCallData)));
             unchecked {
                 ++i;

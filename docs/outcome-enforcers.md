@@ -36,6 +36,22 @@ transaction to settle safely.
 
 ## Enforcers
 
+All enforcers expose a common hook interface:
+
+```solidity
+function beforeHook(bytes calldata data) external;
+function afterHook(bytes calldata data) external;
+```
+
+Each enforcer decodes its own `data`. This lets an integration layer call the
+same hooks for every configured protection while preserving enforcer-specific
+terms internally.
+
+The tradeoff is readability: hook payloads are opaque `bytes` at the interface
+level. Integrations should build the enforcer-specific typed data structures
+first, then ABI-encode them before calling the hooks. Off-chain SDK helpers can
+make this explicit and reduce encoding mistakes.
+
 ### IntentGuardBalanceEnforcer
 
 Verifies balance outcomes for native ETH and ERC20 assets.

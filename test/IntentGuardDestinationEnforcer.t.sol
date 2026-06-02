@@ -24,6 +24,21 @@ contract IntentGuardDestinationEnforcerTest {
         enforcer.enforce(tree.root, destinations, proofs);
     }
 
+    function test_HookVerifiesDestinationsIncludedInMerkleTree() public {
+        TreeFixture memory tree = _fourLeafTree();
+
+        address[] memory destinations = new address[](2);
+        destinations[0] = tree.destinations[0];
+        destinations[1] = tree.destinations[2];
+
+        bytes32[][] memory proofs = new bytes32[][](2);
+        proofs[0] = _proof(tree.leaves[1], tree.node23);
+        proofs[1] = _proof(tree.leaves[3], tree.node01);
+
+        enforcer.beforeHook(abi.encode(tree.root, destinations, proofs));
+        enforcer.afterHook(bytes(""));
+    }
+
     function test_RevertsWhenDestinationIsNotInMerkleTree() public {
         TreeFixture memory tree = _fourLeafTree();
         address outsider = address(0xBEEF);

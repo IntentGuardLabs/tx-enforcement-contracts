@@ -50,6 +50,16 @@ contract IntentGuardStateEnforcerTest {
         enforcer.enforce(constraints);
     }
 
+    function testFuzz_HooksEnforceWhenValueIsUnchanged(bytes32 value) public {
+        reader.setValue(value);
+
+        IntentGuardStateEnforcer.StateTarget[] memory stateTargets = _singleTarget(reader);
+        IntentGuardStateEnforcer.StateConstraint[] memory constraints = _singleConstraint(reader, value);
+
+        enforcer.beforeHook(abi.encode(stateTargets));
+        enforcer.afterHook(abi.encode(constraints));
+    }
+
     function testFuzz_EnforcesWhenValueChangesToExpectedValue(bytes32 beforeValue, bytes32 afterSeed) public {
         bytes32 afterValue = afterSeed == beforeValue ? bytes32(uint256(afterSeed) + 1) : afterSeed;
         reader.setValue(beforeValue);

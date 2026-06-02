@@ -46,6 +46,32 @@ contract IntentGuardBalanceEnforcerTest {
         enforcer.enforce(constraints);
     }
 
+    function testFuzz_HooksEnforceWhenBalanceDeltaMatchesConstraint(
+        uint160 accountSeed,
+        uint128 beforeBalance,
+        uint128 afterBalance
+    ) public {
+        address account = _nonZeroAddress(accountSeed);
+        token.setBalance(account, beforeBalance);
+
+        IntentGuardBalanceEnforcer.BalanceTarget[] memory targets = new IntentGuardBalanceEnforcer.BalanceTarget[](1);
+        targets[0] = IntentGuardBalanceEnforcer.BalanceTarget({account: account, token: address(token)});
+        enforcer.beforeHook(abi.encode(targets));
+
+        token.setBalance(account, afterBalance);
+
+        uint256 gain = afterBalance > beforeBalance ? uint256(afterBalance) - beforeBalance : 0;
+        uint256 loss = beforeBalance > afterBalance ? uint256(beforeBalance) - afterBalance : 0;
+
+        IntentGuardBalanceEnforcer.BalanceConstraint[] memory constraints =
+            new IntentGuardBalanceEnforcer.BalanceConstraint[](1);
+        constraints[0] = IntentGuardBalanceEnforcer.BalanceConstraint({
+            account: account, token: address(token), maxOutflow: loss, minInflow: gain
+        });
+
+        enforcer.afterHook(abi.encode(constraints));
+    }
+
     function testFuzz_RevertsWhenOutflowExceedsConstraint(uint160 accountSeed, uint128 beforeSeed, uint128 lossSeed)
         public
     {
